@@ -203,6 +203,10 @@ export default function PhoneGeneratorPage() {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [page, setPage] = useState(0);
   const [isCopiedAll, setIsCopiedAll] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generateProgress, setGenerateProgress] = useState(0);
+  const scrollPositionRef = useRef<number>(0);
+  const resultsRef = useRef<HTMLElement>(null);
   const ITEMS_PER_PAGE = 20;
 
   // 从localStorage加载设置
@@ -245,20 +249,56 @@ export default function PhoneGeneratorPage() {
     }
   }, []);
 
-  const handleGenerate = useCallback(() => {
-    if (!selectedCountry) return;
+  const handleGenerate = useCallback(async () => {
+    if (!selectedCountry || isGenerating) return;
     haptic(50);
 
-    const numbers = generatePhoneNumber(selectedCountry, count);
-    setGeneratedNumbers(numbers);
+    // 保存当前滚动位置
+    scrollPositionRef.current = window.scrollY;
+
+    setIsGenerating(true);
+    setGenerateProgress(0);
     setPage(0);
 
     try {
+      // 分批生成以避免阻塞UI
+      const BATCH_SIZE = 500;
+      const batches = Math.ceil(count / BATCH_SIZE);
+      const allNumbers: string[] = [];
+
+      for (let i = 0; i < batches; i++) {
+        // 使用 Promise + setTimeout 让出主线程
+        await new Promise<void>((resolve) => {
+          setTimeout(() => {
+            const batchCount = Math.min(BATCH_SIZE, count - allNumbers.length);
+            const batchNumbers = generatePhoneNumber(selectedCountry, batchCount);
+            allNumbers.push(...batchNumbers);
+
+            // 更新进度
+            const progress = Math.round((allNumbers.length / count) * 100);
+            setGenerateProgress(progress);
+
+            resolve();
+          }, 0);
+        });
+      }
+
+      setGeneratedNumbers(allNumbers);
+
+      // 恢复滚动位置
+      requestAnimationFrame(() => {
+        window.scrollTo(0, scrollPositionRef.current);
+      });
+
       localStorage.setItem(STORAGE_KEY_COUNT, count.toString());
     } catch (error) {
-      console.error('Failed to save count:', error);
+      console.error('Failed to generate numbers:', error);
+      haptic(50);
+    } finally {
+      setIsGenerating(false);
+      setGenerateProgress(0);
     }
-  }, [selectedCountry, count]);
+  }, [selectedCountry, count, isGenerating]);
 
   const handleCopy = useCallback(async (text: string, index: number) => {
     haptic(30);
@@ -370,19 +410,30 @@ export default function PhoneGeneratorPage() {
 
             <button
               onClick={handleGenerate}
-              disabled={!selectedCountry}
-              className="w-full py-4 rounded-[18px] bg-gradient-to-b from-[#007AFF]/90 to-[#0055b3]/90 shadow-[0_0_20px_rgba(0,122,255,0.4)] border border-white/20 flex items-center justify-center gap-2.5 touch-manipulation transition-all duration-200 active:scale-[0.96] disabled:opacity-50 disabled:cursor-not-allowed"
+              disabled={!selectedCountry || isGenerating}
+              className="w-full py-4 rounded-[18px] bg-gradient-to-b from-[#007AFF]/90 to-[#0055b3]/90 shadow-[0_0_20px_rgba(0,122,255,0.4)] border border-white/20 flex items-center justify-center gap-2.5 touch-manipulation transition-all duration-200 active:scale-[0.96] disabled:opacity-50 disabled:cursor-not-allowed relative overflow-hidden"
             >
-              <Icon name="sparkles" className="w-5 h-5 text-white/90 drop-shadow-sm" />
-              <span className="text-[17px] font-semibold tracking-tight text-white drop-shadow-md">
-                生成号码
-              </span>
+              {isGenerating ? (
+                <>
+                  <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  <span className="text-[17px] font-semibold tracking-tight text-white drop-shadow-md">
+                    生成中 {generateProgress}%
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Icon name="sparkles" className="w-5 h-5 text-white/90 drop-shadow-sm" />
+                  <span className="text-[17px] font-semibold tracking-tight text-white drop-shadow-md">
+                    生成号码
+                  </span>
+                </>
+              )}
             </button>
           </section>
 
           {/* 生成结果 */}
           {generatedNumbers.length > 0 && (
-            <section className="space-y-4">
+            <section ref={resultsRef} className="space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-white font-semibold text-[16px] drop-shadow-md">
                   生成结果 ({generatedNumbers.length})
